@@ -2,6 +2,9 @@
 name: Build, test and push
 on:
   push:
+  schedule:
+    - cron: '52 6 3 * *'
+  workflow_dispatch:
 jobs:
   build-test-push:
     name: Build and test (${{ matrix.platform }})
@@ -33,6 +36,9 @@ jobs:
         run: |
           branch_lc=$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]')
           version=${branch_lc}.${GITHUB_SHA::7}
+          if [[ "${GITHUB_EVENT_NAME}" != "push" && "${GITHUB_REF_NAME}" == "main" ]]; then
+            version=${version}-rebuild-${GITHUB_RUN_NUMBER}
+          fi
           tag=send-money.${version}
           ghcr_package=ghcr.io/${{ github.repository_owner }}/money-to-prisoners-send-money
           ghcr_base=ghcr.io/${{ github.repository_owner }}/money-to-prisoners-base
@@ -121,6 +127,9 @@ jobs:
         run: |
           branch_lc=$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]')
           version=${branch_lc}.${GITHUB_SHA::7}
+          if [[ "${GITHUB_EVENT_NAME}" != "push" && "${GITHUB_REF_NAME}" == "main" ]]; then
+            version=${version}-rebuild-${GITHUB_RUN_NUMBER}
+          fi
           ghcr_package=ghcr.io/${{ github.repository_owner }}/money-to-prisoners-send-money
           echo "version=${version}"           >> "$GITHUB_OUTPUT"
           echo "ghcr_package=${ghcr_package}" >> "$GITHUB_OUTPUT"
@@ -135,22 +144,36 @@ jobs:
             --tag ${GHCR_PACKAGE}:${VERSION} \
             ${GHCR_PACKAGE}:${VERSION}-amd64 \
             ${GHCR_PACKAGE}:${VERSION}-arm64
-          if [[ "${GITHUB_REF_NAME}" == "main" ]]; then
+          if [[ "${GITHUB_REF_NAME}" == "main" && "${GITHUB_EVENT_NAME}" == "push" ]]; then
             echo "Pointing latest at ${VERSION}"
             docker buildx imagetools create \
               --tag ${GHCR_PACKAGE}:latest \
               ${GHCR_PACKAGE}:${VERSION}
           fi
 
+      - name: Explain how to deploy this rebuild
+        if: ${{ github.ref_name == 'main' && github.event_name != 'push' }}
+        env:
+          VERSION: ${{ steps.tags.outputs.version }}
+        run: |
+          {
+            echo "### Rebuilt as \`${VERSION}\`"
+            echo
+            echo "This rebuilt \`main\` from the latest base image. Nothing has been deployed."
+            echo "To use it, deploy it like any other specific version:"
+            echo "\`./manage.py app deploy [environment] send-money ${VERSION}\` in money-to-prisoners-deploy,"
+            echo "or **Deploy to prod** with this version."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       
       - name: Install kubectl
-        if: ${{ github.ref_name == 'main' }}
+        if: ${{ github.ref_name == 'main' && github.event_name == 'push' }}
         uses: azure/setup-kubectl@v5
         with:
           version: v1.32.9
 
       - name: Deploy to test
-        if: ${{ github.ref_name == 'main' }}
+        if: ${{ github.ref_name == 'main' && github.event_name == 'push' }}
         env:
           VERSION: ${{ steps.tags.outputs.version }}
           GHCR_PACKAGE: ${{ steps.tags.outputs.ghcr_package }}
@@ -173,7 +196,7 @@ jobs:
   deploy-parity:
     name: Deploy to parity
     needs: merge-and-deploy
-    if: ${{ github.ref_name == 'main' && vars.PARITY_DEPLOY_ENABLED == 'true' }}
+    if: ${{ github.ref_name == 'main' && github.event_name == 'push' && vars.PARITY_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     environment: parity
     # never run two parity deploys of the same app at once; the later one wins
